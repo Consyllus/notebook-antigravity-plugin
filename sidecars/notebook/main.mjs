@@ -60,29 +60,29 @@ function isMainModule() {
   }
 }
 
+const STATIC_ROUTES = [
+  ['/', 'index.html', 'text/html; charset=utf-8', NO_STORE],
+  ['/styles.css', 'styles.css', 'text/css; charset=utf-8', NO_STORE],
+  // Zero-build classic browser IIFE modules served directly from disk
+  ['/editor/doc-model.js', 'editor/doc-model.js', 'application/javascript; charset=utf-8', NO_STORE],
+  ['/editor/segment-map.js', 'editor/segment-map.js', 'application/javascript; charset=utf-8', NO_STORE],
+  ['/editor/ce-engine.js', 'editor/ce-engine.js', 'application/javascript; charset=utf-8', NO_STORE],
+  ['/editor/i18n.js', 'editor/i18n.js', 'application/javascript; charset=utf-8', NO_STORE],
+  ['/editor/app-shell.js', 'editor/app-shell.js', 'application/javascript; charset=utf-8', NO_STORE],
+  // Local bundled KaTeX + inlined woff2 fonts + mhchem + copy-tex + completions (offline, zero-CDN)
+  ['/vendor/katex/katex.min.css', 'vendor/katex/katex.min.css', 'text/css; charset=utf-8', ASSET_CACHE],
+  ['/vendor/katex/katex.min.js', 'vendor/katex/katex.min.js', 'application/javascript; charset=utf-8', ASSET_CACHE],
+  ['/vendor/katex/mhchem.min.js', 'vendor/katex/mhchem.min.js', 'application/javascript; charset=utf-8', ASSET_CACHE],
+  ['/vendor/katex/copy-tex.min.js', 'vendor/katex/copy-tex.min.js', 'application/javascript; charset=utf-8', ASSET_CACHE],
+  ['/vendor/katex/completions.js', 'vendor/katex/completions.js', 'application/javascript; charset=utf-8', ASSET_CACHE],
+];
+
 if (isMainModule()) {
   const app = new SidecarApp();
 
-  app.page('/', () => readAsset('index.html', 'text/html; charset=utf-8'));
-  app.page('/styles.css', () => readAsset('styles.css', 'text/css; charset=utf-8'));
-  app.page('/app.js', () => readAsset('app.js', 'application/javascript; charset=utf-8'));
-
-  // Local bundled KaTeX + inlined woff2 fonts + mhchem + copy-tex + completions (offline, zero-CDN)
-  app.page('/vendor/katex/katex.min.css', () =>
-    readAsset('vendor/katex/katex.min.css', 'text/css; charset=utf-8', ASSET_CACHE)
-  );
-  app.page('/vendor/katex/katex.min.js', () =>
-    readAsset('vendor/katex/katex.min.js', 'application/javascript; charset=utf-8', ASSET_CACHE)
-  );
-  app.page('/vendor/katex/mhchem.min.js', () =>
-    readAsset('vendor/katex/mhchem.min.js', 'application/javascript; charset=utf-8', ASSET_CACHE)
-  );
-  app.page('/vendor/katex/copy-tex.min.js', () =>
-    readAsset('vendor/katex/copy-tex.min.js', 'application/javascript; charset=utf-8', ASSET_CACHE)
-  );
-  app.page('/vendor/katex/completions.js', () =>
-    readAsset('vendor/katex/completions.js', 'application/javascript; charset=utf-8', ASSET_CACHE)
-  );
+  for (const [route, relFile, contentType, headers] of STATIC_ROUTES) {
+    app.page(route, () => readAsset(relFile, contentType, headers));
+  }
 
   app.api('/api/config', async (data) => (await getLatestHandlers()).getConfig(data), 'GET');
   app.api('/api/config', async (data) => (await getLatestHandlers()).updateConfig(data), 'POST');

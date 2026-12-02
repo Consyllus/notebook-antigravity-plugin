@@ -17,10 +17,17 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  decodeFileUriToPath,
+  getDefaultFallbackNotesDir,
+  normalizeSettings,
+  readJsonIfExists,
+  sanitizeSubdir,
+} from '../sidecars/notebook/shared-config.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = dirname(__dirname);
@@ -85,28 +92,6 @@ const HOOK_MSG = {
   },
 };
 
-function detectSystemLocale() {
-  try {
-    const sys =
-      process.env.LC_ALL ||
-      process.env.LC_MESSAGES ||
-      process.env.LANG ||
-      Intl.DateTimeFormat().resolvedOptions().locale ||
-      '';
-    return /^zh\b/i.test(String(sys).trim()) ? 'zh-CN' : 'en';
-  } catch {
-    return 'en';
-  }
-}
-
-function resolveEffectiveLang(settings) {
-  if (settings?.lang === 'zh-CN' || settings?.lang === 'en') return settings.lang;
-  if (settings?.effectiveLang === 'zh-CN' || settings?.effectiveLang === 'en') {
-    return settings.effectiveLang;
-  }
-  return detectSystemLocale();
-}
-
 function writeJsonStdout(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
 }
@@ -143,15 +128,6 @@ function findCandidateStateDirs(payload) {
   return dirs;
 }
 
-function readJsonIfExists(filePath) {
-  try {
-    if (!existsSync(filePath)) return null;
-    return JSON.parse(readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
 function resolvePrimaryStateDir(payload) {
   const dirs = findCandidateStateDirs(payload);
   for (const d of dirs) {
@@ -164,13 +140,13 @@ function resolvePrimaryStateDir(payload) {
 
 function loadAllState(payload) {
   const dirs = findCandidateStateDirs(payload);
-  let settings = null;
+  let rawSettings = null;
   let busy = null;
   let selection = null;
   let selectionDir = dirs[0];
 
   for (const d of dirs) {
-    if (!settings) settings = readJsonIfExists(join(d, 'settings.json'));
+    if (!rawSettings) rawSettings = readJsonIfExists(join(d, 'settings.json'));
     if (!busy) busy = readJsonIfExists(join(d, 'busy-lock.json'));
     if (!selection) {
       const sel = readJsonIfExists(join(d, 'selection-state.json'));
@@ -181,24 +157,14 @@ function loadAllState(payload) {
     }
   }
 
-  const effectiveLang = resolveEffectiveLang(settings);
+  const settings = normalizeSettings(rawSettings);
 
   return {
     stateDir: selection ? selectionDir : resolvePrimaryStateDir(payload),
-    effectiveLang,
-    settings: {
-      mode: settings?.mode === 'custom' ? 'custom' : 'workspace',
-      customDir: typeof settings?.customDir === 'string' ? settings.customDir.trim() : '',
-      workspaceSubdir:
-        typeof settings?.workspaceSubdir === 'string' ? settings.workspaceSubdir.trim() : 'notes',
-      agentRead: settings?.agentRead !== false,
-      agentWrite: settings?.agentWrite !== false,
-      quoteMode: settings?.quoteMode === 'modeB' ? 'modeB' : 'modeA',
-      lang: settings?.lang === 'zh-CN' || settings?.lang === 'en' ? settings.lang : 'auto',
-      effectiveLang,
-    },
-    busy: busy && typeof busy === 'object' ? busy : null,
-    selection: selection && typeof selection === 'object' ? selection : null,
+    effectiveLang: settings.effectiveLang,
+    settings,
+    busy,
+    selection,
   };
 }
 
@@ -245,32 +211,6 @@ function recordActiveHostConversation(stateDir, payload) {
   }
 }
 
-function sanitizeSubdir(sub) {
-  const cleaned = String(sub || '')
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/^\/+|\/+$/g, '');
-  if (!cleaned) return '';
-  return cleaned
-    .split('/')
-    .filter((p) => p && p !== '.' && p !== '..')
-    .join(sep);
-}
-
-function decodeWorkspacePath(raw) {
-  if (!raw || typeof raw !== 'string') return '';
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('file://')) {
-    try {
-      return normalize(fileURLToPath(trimmed));
-    } catch {
-      return '';
-    }
-  }
-  return isAbsolute(trimmed) ? normalize(trimmed) : '';
-}
-
 function resolveProtectedDirs(payload, settings) {
   if (settings.mode === 'custom' && settings.customDir && isAbsolute(settings.customDir)) {
     return [{ dir: resolve(settings.customDir), rootMode: false }];
@@ -283,7 +223,7 @@ function resolveProtectedDirs(payload, settings) {
   const sub = sanitizeSubdir(settings.workspaceSubdir);
   const out = [];
   for (const rawWs of wsList) {
-    const ws = decodeWorkspacePath(rawWs);
+    const ws = decodeFileUriToPath(rawWs);
     if (!ws) continue;
     if (sub) {
       out.push({ dir: resolve(ws, sub), rootMode: false });
@@ -292,7 +232,7 @@ function resolveProtectedDirs(payload, settings) {
     }
   }
   if (!out.length) {
-    out.push({ dir: resolve(homedir(), 'Documents', 'AntigravityNotes'), rootMode: false });
+    out.push({ dir: resolve(getDefaultFallbackNotesDir()), rootMode: false });
   }
   return out;
 }

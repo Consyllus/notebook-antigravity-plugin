@@ -1,5 +1,6 @@
 # Runtime data & local state
 .data/
+sidecars/notebook/.data/
 sidecars/**/.data/
 
 # Dependencies & logs

@@ -14,9 +14,19 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  decodeFileUriToPath,
+  getDefaultFallbackNotesDir,
+  normalizeLangPref,
+  normalizeSettings,
+  readJsonIfExists,
+  resolveEffectiveLang,
+  sanitizeSubdir,
+} from './shared-config.mjs';
+
+export { decodeFileUriToPath };
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_NOTE_BYTES = 5 * 1024 * 1024; // 5 MiB guard
@@ -66,31 +76,6 @@ const MSG = {
   },
 };
 
-function detectSystemLocale() {
-  try {
-    const sys =
-      process.env.LC_ALL ||
-      process.env.LC_MESSAGES ||
-      process.env.LANG ||
-      Intl.DateTimeFormat().resolvedOptions().locale ||
-      '';
-    return /^zh\b/i.test(String(sys).trim()) ? 'zh-CN' : 'en';
-  } catch {
-    return 'en';
-  }
-}
-
-function normalizeLangPref(val) {
-  if (val === 'zh-CN' || val === 'en' || val === 'auto') return val;
-  return 'auto';
-}
-
-function resolveEffectiveLang(langPref, hintLang) {
-  if (langPref === 'zh-CN' || langPref === 'en') return langPref;
-  if (hintLang === 'zh-CN' || hintLang === 'en') return hintLang;
-  return detectSystemLocale();
-}
-
 function getMsg(effectiveLang) {
   return MSG[effectiveLang === 'zh-CN' ? 'zh-CN' : 'en'];
 }
@@ -117,14 +102,7 @@ function getHostContextFile() {
 }
 
 function loadHostContext() {
-  try {
-    const raw = readFileSync(getHostContextFile(), 'utf8');
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') return parsed;
-  } catch {
-    // ignore
-  }
-  return null;
+  return readJsonIfExists(getHostContextFile(), null);
 }
 
 const convInfoCache = new Map();
@@ -275,31 +253,11 @@ async function resolveHostConversationInfo(data = {}) {
 }
 
 function loadRawSettingsObj() {
-  try {
-    const raw = readFileSync(getSettingsFile(), 'utf8');
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') return parsed;
-  } catch {
-    // ignore
-  }
-  return {};
+  return readJsonIfExists(getSettingsFile(), {});
 }
 
 function loadSettings() {
-  const parsed = loadRawSettingsObj();
-  const lang = normalizeLangPref(parsed.lang);
-  const effectiveLang = resolveEffectiveLang(lang, parsed.effectiveLang);
-  return {
-    mode: parsed.mode === 'custom' ? 'custom' : 'workspace',
-    customDir: typeof parsed.customDir === 'string' ? parsed.customDir.trim() : '',
-    workspaceSubdir:
-      typeof parsed.workspaceSubdir === 'string' ? parsed.workspaceSubdir.trim() : 'notes',
-    agentRead: parsed.agentRead !== false,
-    agentWrite: parsed.agentWrite !== false,
-    quoteMode: parsed.quoteMode === 'modeB' ? 'modeB' : 'modeA',
-    lang,
-    effectiveLang,
-  };
+  return normalizeSettings(loadRawSettingsObj());
 }
 
 function saveSettings(next) {
@@ -346,16 +304,7 @@ function writeBusyLock(focusedAndUnsaved, activeNote = '') {
 }
 
 function loadSelectionState() {
-  try {
-    const raw = readFileSync(getSelectionFile(), 'utf8');
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') {
-      return parsed;
-    }
-  } catch {
-    // No selection yet
-  }
-  return { active: false, consumed: false };
+  return readJsonIfExists(getSelectionFile(), { active: false, consumed: false });
 }
 
 function saveSelectionState(next) {
@@ -363,38 +312,6 @@ function saveSelectionState(next) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(getSelectionFile(), JSON.stringify(next, null, 2), 'utf8');
   return next;
-}
-
-export function decodeFileUriToPath(uri) {
-  if (!uri || typeof uri !== 'string') return '';
-  const trimmed = uri.trim();
-  if (!trimmed) return '';
-  if (!trimmed.startsWith('file://')) {
-    return isAbsolute(trimmed) ? normalize(trimmed) : '';
-  }
-  try {
-    return normalize(fileURLToPath(trimmed));
-  } catch {
-    try {
-      let decoded = decodeURIComponent(trimmed.replace(/^file:\/\//i, ''));
-      if (/^\/[a-zA-Z]:/.test(decoded)) {
-        decoded = decoded.slice(1);
-      }
-      return normalize(decoded);
-    } catch {
-      return '';
-    }
-  }
-}
-
-function sanitizeSubdir(sub) {
-  const cleaned = String(sub || '')
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/^\/+|\/+$/g, '');
-  if (!cleaned) return '';
-  const parts = cleaned.split('/').filter((p) => p && p !== '.' && p !== '..');
-  return parts.join(sep);
 }
 
 function resolveStorageInfo(workspaceUri, clientLocale) {
@@ -405,7 +322,7 @@ function resolveStorageInfo(workspaceUri, clientLocale) {
   );
   const workspacePath = decodeFileUriToPath(workspaceUri);
   const safeSub = sanitizeSubdir(settings.workspaceSubdir);
-  const fallbackDir = join(homedir(), 'Documents', 'AntigravityNotes');
+  const fallbackDir = getDefaultFallbackNotesDir();
 
   const defaultDir = workspacePath
     ? safeSub
