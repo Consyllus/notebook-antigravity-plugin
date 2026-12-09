@@ -1142,6 +1142,119 @@ test('￥￥ -> $|$ -> $$|$$, Backspace pair delete, and 、 -> \\ inside math o
   editor.destroy();
 });
 
+test('·· / ・・ / ｀｀ -> `|` with Tab exit, empty pair Backspace, list Tab priority, IME, and context guards', () => {
+  const h = createHarness('');
+  const { rootEl, doc, win, editor } = h;
+  editor.focus();
+
+  // 1) Typing ·· converts to `` with caret in the middle (`|`)
+  h.typeText('··');
+  assert.equal(editor.getMarkdown(), '``');
+  assert.deepEqual(editor.getSelection(), { anchor: 1, head: 1 });
+
+  // Ctrl+Z reverts trigger back to literal ··, Ctrl+Y redoes to ``
+  h.pressKey('z', { ctrlKey: true });
+  assert.equal(editor.getMarkdown(), '··');
+  h.pressKey('y', { ctrlKey: true });
+  assert.equal(editor.getMarkdown(), '``');
+  assert.deepEqual(editor.getSelection(), { anchor: 1, head: 1 });
+
+  // 2) Type code inside `|` and press Tab -> jumps right after closing `
+  h.typeText('npm test');
+  assert.equal(editor.getMarkdown(), '`npm test`');
+  assert.deepEqual(editor.getSelection(), { anchor: 9, head: 9 });
+  const tabEv = h.pressKey('Tab');
+  assert.equal(tabEv.defaultPrevented, true);
+  assert.deepEqual(editor.getSelection(), { anchor: 10, head: 10 });
+
+  // Continuing to type writes outside the inline code span
+  h.typeText(' 完成');
+  assert.equal(editor.getMarkdown(), '`npm test` 完成');
+
+  // 3) Tab from middle of inline code jumps past closing `
+  editor.setSelection(4); // `npm| test`
+  h.pressKey('Tab');
+  assert.deepEqual(editor.getSelection(), { anchor: 10, head: 10 });
+
+  // 4) Empty `|` -> Tab jumps out; Backspace deletes both backticks
+  editor.setSelection(editor.getMarkdown().length);
+  h.typeText(' ··');
+  assert.equal(editor.getMarkdown(), '`npm test` 完成 ``');
+  const midPos = editor.getMarkdown().length - 1;
+  assert.deepEqual(editor.getSelection(), { anchor: midPos, head: midPos });
+  h.pressKey('Tab');
+  assert.deepEqual(editor.getSelection(), { anchor: midPos + 1, head: midPos + 1 });
+
+  // Empty pair Backspace
+  editor.setSelection(midPos);
+  h.pressKey('Backspace');
+  assert.equal(editor.getMarkdown(), '`npm test` 完成 ');
+
+  // Adjacent spans `a`|`b` -> Backspace only deletes ONE backtick (not both!)
+  editor.setMarkdown('`a``b`', { addToHistory: false });
+  editor.setSelection(3);
+  h.pressKey('Backspace');
+  assert.equal(editor.getMarkdown(), '`a`b`');
+
+  // 5) Inside a list item: Tab exits inline code first, second Tab indents the list!
+  editor.setMarkdown('- ', { addToHistory: false });
+  editor.setSelection(2);
+  h.typeText('··');
+  assert.equal(editor.getMarkdown(), '- ``');
+  assert.deepEqual(editor.getSelection(), { anchor: 3, head: 3 });
+  h.typeText('cmd');
+  assert.equal(editor.getMarkdown(), '- `cmd`');
+  h.pressKey('Tab');
+  assert.equal(editor.getMarkdown(), '- `cmd`', 'first Tab must exit inline code instead of indenting list');
+  assert.deepEqual(editor.getSelection(), { anchor: 7, head: 7 });
+  h.pressKey('Tab');
+  assert.equal(editor.getMarkdown(), '  - `cmd`', 'second Tab outside inline code indents list');
+
+  // 6) Context guards: inside inline code, math, fenced code, or paste stays literal ··
+  editor.setMarkdown('', { addToHistory: false });
+  editor.setSelection(0);
+  h.typeText('`a··` $x··$');
+  assert.equal(editor.getMarkdown(), '`a··` $x··$');
+
+  editor.setMarkdown('```\n\n```', { addToHistory: false });
+  editor.setSelection(4);
+  h.typeText('··');
+  assert.equal(editor.getMarkdown(), '```\n··\n```');
+
+  editor.setMarkdown('', { addToHistory: false });
+  editor.setSelection(0);
+  const pasteEv = new MEvent('paste', { clipboardData: new MClipboardData({ 'text/plain': '··' }) });
+  rootEl.dispatchEvent(pasteEv);
+  assert.equal(editor.getMarkdown(), '··', 'pasted ·· must stay literal');
+
+  // 7) IME compositionend with ·· also converts to `|`
+  editor.setMarkdown('', { addToHistory: false });
+  editor.setSelection(0);
+  rootEl.dispatchEvent(new MEvent('compositionstart'));
+  const line0 = rootEl.childNodes[0];
+  line0.textContent = '··';
+  doc.selection.setBaseAndExtent(line0.firstChild, 2, line0.firstChild, 2);
+  rootEl.dispatchEvent(new MEvent('compositionend'));
+  win.flushRaf();
+  assert.equal(editor.getMarkdown(), '``');
+  assert.deepEqual(editor.getSelection(), { anchor: 1, head: 1 });
+
+  // 8) Variants ・・ and ｀｀ also work
+  editor.setMarkdown('', { addToHistory: false });
+  editor.setSelection(0);
+  h.typeText('・・');
+  assert.equal(editor.getMarkdown(), '``');
+  assert.deepEqual(editor.getSelection(), { anchor: 1, head: 1 });
+
+  editor.setMarkdown('', { addToHistory: false });
+  editor.setSelection(0);
+  h.typeText('｀｀');
+  assert.equal(editor.getMarkdown(), '``');
+  assert.deepEqual(editor.getSelection(), { anchor: 1, head: 1 });
+
+  editor.destroy();
+});
+
 test('@@ spawns selection box outside code/math, and || / ｜｜ triggers host link with 1-step Ctrl+Z back to ||', () => {
   let pipeMode = 'immediate';
   const h = createHarness('First block\n', {
@@ -1421,6 +1534,27 @@ test('attachSourceTextareaHelpers supports ￥￥, 、, ||, KaTeX AC, Tab math j
   ta.setSelectionRange(ta.value.length - 4, ta.value.length);
   ta.dispatchEvent(new MEvent('keydown', { key: 'b', ctrlKey: true }));
   assert.ok(ta.value.endsWith('**word**'));
+
+  // ·· -> `|` -> type code -> Tab exit -> empty Backspace in source textarea
+  ta.value = '';
+  ta.setSelectionRange(0, 0);
+  simTaInput('··');
+  assert.equal(ta.value, '``');
+  assert.equal(ta.selectionStart, 1);
+  simTaInput('foo');
+  assert.equal(ta.value, '`foo`');
+  assert.equal(ta.selectionStart, 4);
+  ta.dispatchEvent(new MEvent('keydown', { key: 'Tab' }));
+  assert.equal(ta.selectionStart, 5);
+  simTaInput(' ··');
+  assert.equal(ta.value, '`foo` ``');
+  assert.equal(ta.selectionStart, 7);
+  ta.dispatchEvent(new MEvent('keydown', { key: 'Backspace' }));
+  assert.equal(ta.value, '`foo` ');
+  assert.equal(ta.selectionStart, 6);
+  // Pasting ·· in source textarea must not convert
+  simTaInput('··', 'insertFromPaste');
+  assert.equal(ta.value, '`foo` ··');
 
   detach();
   editor.destroy();

@@ -1378,6 +1378,29 @@
       return finalize(state, [{ from: pos - 1, to: pos + 1, insert: '' }], caret(pos - 1), 'delete');
     }
 
+    // Empty `` `|` `` pair (e.g. from `··` smart shortcut)
+    if (
+      block.type !== 'code' &&
+      block.type !== 'math' &&
+      text[pos - 1] === '`' &&
+      text[pos] === '`' &&
+      text[pos - 2] !== '`' &&
+      text[pos + 1] !== '`'
+    ) {
+      const before = line.text.slice(0, pos - line.from);
+      let inCode = false;
+      for (let k = 0; k < before.length; k++) {
+        if (!inCode && before[k] === '\\') {
+          k++;
+          continue;
+        }
+        if (before[k] === '`') inCode = !inCode;
+      }
+      if (inCode) {
+        return finalize(state, [{ from: pos - 1, to: pos + 1, insert: '' }], caret(pos - 1), 'delete');
+      }
+    }
+
     // At content start of a prefixed block: list outdent or prefix strip
     if (
       PREFIX_TYPES.has(block.type) &&

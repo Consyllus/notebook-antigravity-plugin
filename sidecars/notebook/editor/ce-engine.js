@@ -1,7 +1,7 @@
 /* ==========================================================================
  * Notebook Editor - Module 3: ce-engine.js
  * Controlled contenteditable view controller, beforeinput / clipboard /
- * keydown interceptor, Chinese IME bridge, smart shortcuts (￥￥, ||, @@)
+ * keydown interceptor, Chinese IME bridge, smart shortcuts (￥￥, ··, ||, @@)
  * and native-range KaTeX autocomplete engine.
  *
  * Browser-safe classic-script IIFE (no ES module syntax). Exposes:
@@ -1582,18 +1582,20 @@
     }
 
     // ---- Smart triggers -------------------------------------------------
+    const CHINESE_BACKTICK_PAIR_RE = /^(?:··|・・|｀｀)$/;
+
     function inInlineCodeAt(pos) {
       const line = state.doc.lineAt(pos);
       const before = line.text.slice(0, pos - line.from);
-      let ticks = 0;
+      let inCode = false;
       for (let k = 0; k < before.length; k++) {
-        if (before[k] === '\\') {
+        if (!inCode && before[k] === '\\') {
           k++;
           continue;
         }
-        if (before[k] === '`') ticks++;
+        if (before[k] === '`') inCode = !inCode;
       }
-      return ticks % 2 === 1;
+      return inCode;
     }
 
     function runPostInputTriggers(inputType = 'insertText') {
@@ -1627,6 +1629,25 @@
             annotation: 'trigger',
           });
           updateLatexAc();
+          return true;
+        }
+      }
+
+      // 1b. ·· / ・・ / ｀｀ -> `|` (inline code pair with caret in the middle)
+      if (
+        c >= 2 &&
+        CHINESE_BACKTICK_PAIR_RE.test(doc.slice(c - 2, c)) &&
+        type !== 'code' &&
+        type !== 'math' &&
+        type !== 'hr'
+      ) {
+        if (!inInlineCodeAt(c - 2) && !mathContext().inMath) {
+          dispatch({
+            changes: { from: c - 2, to: c, insert: '``' },
+            selection: { anchor: c - 1, head: c - 1 },
+            annotation: 'trigger',
+          });
+          closeAc();
           return true;
         }
       }
@@ -2013,7 +2034,7 @@
       });
     }
 
-    // ---- Math Tab jump ---------------------------------------------------
+    // ---- Math & Inline Code Tab jump ------------------------------------
     function tryMathTabJump() {
       if (!isCollapsed()) return false;
       if (!mathContext().inMath) return false;
@@ -2022,6 +2043,22 @@
       const m = after.match(/^[ \t]*\}\{/) || after.match(/^[ \t]*(?:\}|\)|\]|\$\$|\$|\\\)|\\\])/);
       if (!m) return false;
       setSelection(pos + m[0].length);
+      return true;
+    }
+
+    function tryInlineCodeTabJump() {
+      if (!isCollapsed()) return false;
+      const pos = state.selection.head;
+      const block = blockAtPos(pos);
+      if (block && (block.type === 'code' || block.type === 'math' || block.type === 'hr')) {
+        return false;
+      }
+      if (!inInlineCodeAt(pos)) return false;
+      const line = state.doc.lineAt(pos);
+      const after = line.text.slice(pos - line.from);
+      const closeIdx = after.indexOf('`');
+      if (closeIdx === -1) return false;
+      setSelection(pos + closeIdx + 1);
       return true;
     }
 
@@ -2217,7 +2254,7 @@
 
       if (key === 'Tab') {
         e.preventDefault();
-        if (!e.shiftKey && tryMathTabJump()) return;
+        if (!e.shiftKey && (tryMathTabJump() || tryInlineCodeTabJump())) return;
         const tr = DMod().indentSelection(state, Boolean(e.shiftKey));
         if (tr) dispatch(tr);
         return;
@@ -3042,17 +3079,55 @@
       return true;
     }
 
-    function textareaNormalizeChineseMath(ta) {
+    function isSourceInCodeFence(val, pos) {
+      const probe = val.slice(0, pos);
+      return (probe.match(/^\s*```/gm) || []).length % 2 === 1;
+    }
+
+    function isSourceInlineCode(val, pos) {
+      if (isSourceInCodeFence(val, pos)) return false;
+      const lineStart = pos > 0 ? val.lastIndexOf('\n', pos - 1) + 1 : 0;
+      const before = val.slice(lineStart, pos);
+      let inCode = false;
+      for (let k = 0; k < before.length; k++) {
+        if (!inCode && before[k] === '\\') {
+          k++;
+          continue;
+        }
+        if (before[k] === '`') inCode = !inCode;
+      }
+      return inCode;
+    }
+
+    function textareaNormalizeChineseMath(ta, inputType) {
       if (ta.selectionStart !== ta.selectionEnd) return false;
+      const it = String(inputType || '');
+      if (
+        it === 'insertFromPaste' ||
+        it === 'insertFromDrop' ||
+        it === 'historyUndo' ||
+        it === 'historyRedo' ||
+        it.startsWith('delete')
+      ) {
+        return false;
+      }
       const val = ta.value;
       const caret = ta.selectionStart;
       if (caret >= 2 && /^[￥¥]{2}$/.test(val.slice(caret - 2, caret))) {
-        const probe = val.slice(0, caret - 2);
-        const fenceCount = (probe.match(/^\s*```/gm) || []).length;
-        const lineStart = probe.lastIndexOf('\n') + 1;
-        const tickCount = (probe.slice(lineStart).match(/`/g) || []).length;
-        if (fenceCount % 2 === 1 || tickCount % 2 === 1) return false;
+        if (isSourceInCodeFence(val, caret - 2) || isSourceInlineCode(val, caret - 2)) return false;
         replaceTextareaRange(ta, caret - 2, caret, '$$');
+        ta.setSelectionRange(caret - 1, caret - 1);
+        return true;
+      }
+      if (caret >= 2 && CHINESE_BACKTICK_PAIR_RE.test(val.slice(caret - 2, caret))) {
+        if (
+          isSourceInCodeFence(val, caret - 2) ||
+          isSourceInlineCode(val, caret - 2) ||
+          getSourceMathContext(val, caret - 2).inMath
+        ) {
+          return false;
+        }
+        replaceTextareaRange(ta, caret - 2, caret, '``');
         ta.setSelectionRange(caret - 1, caret - 1);
         return true;
       }
@@ -3122,11 +3197,37 @@
       return true;
     }
 
+    function textareaInlineCodeTabJump(ta) {
+      if (ta.selectionStart !== ta.selectionEnd) return false;
+      const pos = ta.selectionStart;
+      const val = ta.value;
+      if (!isSourceInlineCode(val, pos)) return false;
+      const lineEndIdx = val.indexOf('\n', pos);
+      const lineEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
+      const closeIdx = val.slice(pos, lineEnd).indexOf('`');
+      if (closeIdx === -1) return false;
+      const target = pos + closeIdx + 1;
+      ta.setSelectionRange(target, target);
+      return true;
+    }
+
     function textareaDeleteEmptyDollarPair(e, ta) {
       if (e.key !== 'Backspace' || ta.selectionStart !== ta.selectionEnd) return false;
       const pos = ta.selectionStart;
       const val = ta.value;
       if (pos > 0 && val[pos - 1] === '$' && val[pos] === '$' && val[pos - 2] !== '\\') {
+        e.preventDefault();
+        replaceTextareaRange(ta, pos - 1, pos + 1, '');
+        return true;
+      }
+      if (
+        pos > 0 &&
+        val[pos - 1] === '`' &&
+        val[pos] === '`' &&
+        val[pos - 2] !== '`' &&
+        val[pos + 1] !== '`' &&
+        isSourceInlineCode(val, pos)
+      ) {
         e.preventDefault();
         replaceTextareaRange(ta, pos - 1, pos + 1, '');
         return true;
@@ -3172,13 +3273,13 @@
         if (applyingTextareaEdit) return;
         if (e.isComposing) return;
         if (textareaPipeTrigger(ta, e.inputType)) return;
-        textareaNormalizeChineseMath(ta);
+        textareaNormalizeChineseMath(ta, e.inputType);
         updateLatexAcForTextarea(ta);
       });
       add('compositionend', () => {
         raf(() => {
           if (textareaPipeTrigger(ta, null)) return;
-          textareaNormalizeChineseMath(ta);
+          textareaNormalizeChineseMath(ta, null);
           updateLatexAcForTextarea(ta);
         });
       });
@@ -3200,7 +3301,7 @@
         if (textareaDeleteEmptyDollarPair(e, ta)) return;
         if (e.key === 'Tab') {
           e.preventDefault();
-          if (!e.shiftKey && textareaMathTabJump(ta)) return;
+          if (!e.shiftKey && (textareaMathTabJump(ta) || textareaInlineCodeTabJump(ta))) return;
           if (!e.shiftKey) {
             replaceTextareaRange(ta, ta.selectionStart, ta.selectionEnd, '  ');
           }
