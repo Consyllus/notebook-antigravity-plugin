@@ -25,6 +25,7 @@
     btnDrawer: $('btn-drawer'),
     btnTitle: $('btn-title'),
     inputTitle: $('input-title'),
+    btnUpdatePill: $('btn-update-pill'),
     btnNew: $('btn-new'),
     btnMode: $('btn-mode'),
     btnSettings: $('btn-settings'),
@@ -76,7 +77,22 @@
     browserCurrent: $('browser-current'),
     btnBrowseSelect: $('btn-browse-select'),
     browserList: $('browser-list'),
+    settingsVersion: $('settings-version'),
+    settingsUpdateHint: $('settings-update-hint'),
+    btnCheckUpdate: $('btn-check-update'),
+    btnSettingsUpdate: $('btn-settings-update'),
     settingsError: $('settings-error'),
+    updateBackdrop: $('update-backdrop'),
+    updateTitle: $('update-title'),
+    btnUpdateClose: $('btn-update-close'),
+    updateVersionDiff: $('update-version-diff'),
+    updateReleaseNotes: $('update-release-notes'),
+    updateSuccess: $('update-success'),
+    updateError: $('update-error'),
+    updateSafeHint: $('update-safe-hint'),
+    btnUpdateReleaseLink: $('btn-update-release-link'),
+    btnUpdateLater: $('btn-update-later'),
+    btnUpdateApply: $('btn-update-apply'),
     latexAc: $('latex-ac'),
     toast: $('toast'),
   };
@@ -121,6 +137,12 @@
     browserPath: '',
     browserParent: '',
     toastTimer: null,
+    update: null,
+    checkingUpdate: false,
+    applyingUpdate: false,
+    updateModalInfo: null,
+    updateDoneMsg: '',
+    updateErrMsg: '',
     // @@ Selection Box State (block indices refer to ceEditor.getStructure().blocks)
     selBox: {
       active: false,
@@ -193,6 +215,8 @@
       }
     }
     syncLangSegmentUI();
+    renderUpdateUI();
+    renderUpdateModal();
   }
 
   function syncLangSegmentUI(pref = state.pendingLangPref) {
@@ -216,6 +240,7 @@
     el.drawerBackdrop.classList.add('hidden');
     el.drawer.classList.remove('open');
     el.settingsBackdrop.classList.add('hidden');
+    if (el.updateBackdrop) el.updateBackdrop.classList.add('hidden');
   });
 
   // -------------------------------------------------------------------------
@@ -639,6 +664,7 @@
     try {
       const snap = await apiGet('/api/poll', { name: state.currentName || '' });
       ingestHostConvInfo(snap.hostConv);
+      ingestUpdateInfo(snap.update);
       if (state.storage) {
         state.storage.agentRead = snap.agentRead;
         state.storage.agentWrite = snap.agentWrite;
@@ -1146,6 +1172,7 @@
       const data = await apiGet('/api/notes');
       state.storage = data;
       ingestHostConvInfo(data.hostConv);
+      ingestUpdateInfo(data.update);
       const prevEffective = getEffectiveLang();
       if (data.lang) {
         state.langPref = data.lang;
@@ -1485,6 +1512,7 @@
     try {
       const cfg = await apiGet('/api/config');
       state.storage = cfg;
+      ingestUpdateInfo(cfg.update);
       state.langPref = cfg.lang || 'auto';
       state.pendingLangPref = state.langPref;
       syncLangSegmentUI(state.pendingLangPref);
@@ -1593,6 +1621,181 @@
     } catch (err) {
       el.settingsError.textContent = err.message;
       el.settingsError.classList.remove('hidden');
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Auto-Update UI & Modal (Trailboard-style GitHub Releases updater)
+  // -------------------------------------------------------------------------
+
+  function ingestUpdateInfo(info) {
+    if (!info || typeof info !== 'object') return;
+    state.update = info;
+    renderUpdateUI();
+  }
+
+  function renderUpdateUI() {
+    const info = state.update;
+    const hasUpdate = Boolean(info && info.hasUpdate && info.latestVersion);
+    const curVer = (info && info.currentVersion) || '1.2.0';
+
+    if (el.btnUpdatePill) {
+      if (hasUpdate) {
+        el.btnUpdatePill.textContent = `↑ v${info.latestVersion}`;
+        el.btnUpdatePill.title = t('updatePillTitle');
+        el.btnUpdatePill.classList.remove('hidden');
+      } else {
+        el.btnUpdatePill.classList.add('hidden');
+      }
+    }
+
+    if (el.settingsVersion) {
+      el.settingsVersion.textContent = `v${curVer}`;
+    }
+
+    if (el.settingsUpdateHint) {
+      el.settingsUpdateHint.textContent = hasUpdate
+        ? t('updateHintAvailable', info.latestVersion)
+        : t('updateHintLatest', curVer);
+    }
+
+    if (el.btnCheckUpdate) {
+      el.btnCheckUpdate.disabled = state.checkingUpdate;
+      el.btnCheckUpdate.textContent = state.checkingUpdate
+        ? t('btnCheckingUpdate')
+        : t('btnCheckUpdate');
+    }
+
+    if (el.btnSettingsUpdate) {
+      if (hasUpdate) {
+        el.btnSettingsUpdate.textContent = t('btnUpdateTo', info.latestVersion);
+        el.btnSettingsUpdate.classList.remove('hidden');
+      } else {
+        el.btnSettingsUpdate.classList.add('hidden');
+      }
+    }
+  }
+
+  function renderUpdateModal() {
+    if (!el.updateBackdrop || el.updateBackdrop.classList.contains('hidden')) return;
+    const info = state.updateModalInfo || state.update;
+    if (!info) return;
+
+    const latest = info.latestVersion || info.currentVersion || '';
+    const current = info.currentVersion || '1.2.0';
+    el.updateTitle.textContent = t('updateModalTitle', latest);
+    el.updateVersionDiff.textContent = `v${current} → v${latest}`;
+
+    const notes = String(info.notes || '').trim();
+    if (notes) {
+      el.updateReleaseNotes.textContent = notes;
+      el.updateReleaseNotes.classList.remove('hidden');
+    } else {
+      el.updateReleaseNotes.classList.add('hidden');
+    }
+
+    const done = Boolean(state.updateDoneMsg);
+    if (done) {
+      el.updateSuccess.textContent = state.updateDoneMsg;
+      el.updateSuccess.classList.remove('hidden');
+    } else {
+      el.updateSuccess.classList.add('hidden');
+    }
+
+    if (state.updateErrMsg) {
+      el.updateError.textContent = state.updateErrMsg;
+      el.updateError.classList.remove('hidden');
+    } else {
+      el.updateError.classList.add('hidden');
+    }
+
+    el.updateSafeHint.classList.toggle('hidden', done);
+    el.updateSafeHint.textContent = t('updateSafeHint');
+
+    if (info.releaseUrl) {
+      el.btnUpdateReleaseLink.title = info.releaseUrl;
+      el.btnUpdateReleaseLink.textContent = t('updateReleaseLink');
+      el.btnUpdateReleaseLink.classList.remove('hidden');
+    } else {
+      el.btnUpdateReleaseLink.classList.add('hidden');
+    }
+
+    el.btnUpdateLater.textContent = done ? t('btnUpdateClose') : t('btnUpdateLater');
+    el.btnUpdateLater.disabled = state.applyingUpdate;
+    el.btnUpdateClose.disabled = state.applyingUpdate;
+
+    el.btnUpdateApply.classList.toggle('hidden', done);
+    el.btnUpdateApply.disabled = state.applyingUpdate;
+    el.btnUpdateApply.textContent = state.applyingUpdate ? t('btnUpdating') : t('btnUpdateApply');
+  }
+
+  function openUpdateModal(info = state.update) {
+    if (!el.updateBackdrop || !info) return;
+    state.updateModalInfo = { ...info };
+    state.updateDoneMsg = '';
+    state.updateErrMsg = '';
+    state.applyingUpdate = false;
+    el.updateBackdrop.classList.remove('hidden');
+    renderUpdateModal();
+  }
+
+  function closeUpdateModal() {
+    if (state.applyingUpdate) return;
+    if (el.updateBackdrop) el.updateBackdrop.classList.add('hidden');
+    state.updateModalInfo = null;
+    state.updateDoneMsg = '';
+    state.updateErrMsg = '';
+  }
+
+  async function handleCheckUpdate() {
+    if (state.checkingUpdate) return;
+    state.checkingUpdate = true;
+    renderUpdateUI();
+    try {
+      const res = await apiGet('/api/update/check', { force: '1' });
+      const info = res && res.update;
+      if (!info) {
+        showToast(t('toastCheckUpdateFailed'));
+        return;
+      }
+      ingestUpdateInfo(info);
+      if (info.error) {
+        showToast(info.error);
+        return;
+      }
+      if (info.hasUpdate && info.latestVersion) {
+        openUpdateModal(info);
+      } else {
+        showToast(t('toastUpToDate', info.currentVersion || '1.2.0'));
+      }
+    } catch (err) {
+      showToast(err.message || t('toastCheckUpdateFailed'));
+    } finally {
+      state.checkingUpdate = false;
+      renderUpdateUI();
+    }
+  }
+
+  async function handleApplyUpdate() {
+    if (state.applyingUpdate) return;
+    if (state.dirty) await flushSave();
+    state.applyingUpdate = true;
+    state.updateErrMsg = '';
+    renderUpdateModal();
+    try {
+      const res = await apiPost('/api/update/apply', {});
+      state.updateDoneMsg = (res && res.message) || t('updateSuccessFallback');
+      if (res && res.update) {
+        ingestUpdateInfo(res.update);
+      } else if (state.update && res && res.version) {
+        ingestUpdateInfo({ ...state.update, currentVersion: res.version, hasUpdate: false });
+      }
+      showToast(t('toastUpdateDone'));
+    } catch (err) {
+      state.updateErrMsg = (err && err.message) || t('updateApplyFailed');
+    } finally {
+      state.applyingUpdate = false;
+      renderUpdateModal();
     }
   }
 
@@ -1751,6 +1954,46 @@
     });
     el.btnSettingsSave.addEventListener('click', () => void saveSettingsForm());
 
+    if (el.btnUpdatePill) {
+      el.btnUpdatePill.addEventListener('click', () => {
+        if (state.update && state.update.hasUpdate) openUpdateModal(state.update);
+      });
+    }
+    if (el.btnCheckUpdate) {
+      el.btnCheckUpdate.addEventListener('click', () => void handleCheckUpdate());
+    }
+    if (el.btnSettingsUpdate) {
+      el.btnSettingsUpdate.addEventListener('click', () => {
+        if (state.update && state.update.hasUpdate) openUpdateModal(state.update);
+      });
+    }
+    if (el.btnUpdateClose) {
+      el.btnUpdateClose.addEventListener('click', closeUpdateModal);
+    }
+    if (el.btnUpdateLater) {
+      el.btnUpdateLater.addEventListener('click', closeUpdateModal);
+    }
+    if (el.updateBackdrop) {
+      el.updateBackdrop.addEventListener('click', (e) => {
+        if (e.target === el.updateBackdrop) closeUpdateModal();
+      });
+    }
+    if (el.btnUpdateReleaseLink) {
+      el.btnUpdateReleaseLink.addEventListener('click', () => {
+        const url = (state.updateModalInfo || state.update)?.releaseUrl;
+        if (url && /^https?:\/\//i.test(url)) {
+          try {
+            window.open(url, '_blank', 'noopener,noreferrer');
+          } catch {
+            // ignore popup blockers
+          }
+        }
+      });
+    }
+    if (el.btnUpdateApply) {
+      el.btnUpdateApply.addEventListener('click', () => void handleApplyUpdate());
+    }
+
     el.chkAgentRead.addEventListener('change', () => {
       if (!el.chkAgentRead.checked) {
         el.chkAgentWrite.checked = false;
@@ -1822,6 +2065,8 @@
       } else if (e.key === 'Escape') {
         if (ceEditor && safeCall(() => ceEditor.isAutocompleteOpen?.(), false)) {
           closeEditorAutocomplete();
+        } else if (el.updateBackdrop && !el.updateBackdrop.classList.contains('hidden')) {
+          closeUpdateModal();
         } else if (!el.settingsBackdrop.classList.contains('hidden')) {
           closeSettings(true);
         } else if (el.drawer.classList.contains('open')) {

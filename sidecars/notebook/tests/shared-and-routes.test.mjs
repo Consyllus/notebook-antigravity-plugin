@@ -50,6 +50,8 @@ test('hooks/notebook-guard.mjs and handlers.mjs load cleanly with shared helpers
   assert.equal(typeof evaluateGuard, 'function');
   assert.equal(typeof evaluatePreInvocation, 'function');
   assert.equal(typeof handlers.getConfig, 'function');
+  assert.equal(typeof handlers.checkUpdate, 'function');
+  assert.equal(typeof handlers.applyUpdate, 'function');
   assert.equal(sanitizeNoteFilename('  My Study Note  ', 'en'), 'My Study Note.md');
 
   const res = evaluateGuard({

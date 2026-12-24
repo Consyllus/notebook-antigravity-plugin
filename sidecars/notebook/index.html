@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Notebook</title>
   <link rel="stylesheet" href="/vendor/katex/katex.min.css?v=2">
-  <link rel="stylesheet" href="/styles.css?v=6">
+  <link rel="stylesheet" href="/styles.css?v=7">
   <script src="/preload.js"></script>
 </head>
 <body>
@@ -25,6 +25,7 @@
       </div>
 
       <div class="topbar-right">
+        <button id="btn-update-pill" class="update-pill hidden" type="button" data-i18n-title="updatePillTitle" title="查看更新日志并一键更新"></button>
         <button id="btn-new" class="icon-btn" data-i18n-title="newNoteTitleAttr" data-i18n-aria="newNoteTitleAttr" title="新建笔记 (Ctrl+N)" aria-label="新建笔记">
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
             <path d="M8 3v10M3 8h10"/>
@@ -217,11 +218,47 @@
             </div>
           </label>
 
+          <div class="section-head-row">
+            <span class="section-label" data-i18n="secUpdate">版本与更新</span>
+            <span id="settings-version" class="version-tag">v1.2.0</span>
+          </div>
+          <div class="perm-card update-card">
+            <div id="settings-update-hint" class="switch-desc"></div>
+            <div class="update-actions">
+              <button id="btn-check-update" type="button" class="mini-ghost-btn" data-i18n="btnCheckUpdate">检查更新</button>
+              <button id="btn-settings-update" type="button" class="mini-primary-btn hidden"></button>
+            </div>
+          </div>
+
           <div id="settings-error" class="form-error hidden"></div>
         </div>
         <div class="modal-foot">
           <button id="btn-settings-cancel" type="button" class="mini-ghost-btn" data-i18n="btnCancel">取消</button>
           <button id="btn-settings-save" type="button" class="primary-btn" data-i18n="btnSaveSettings">保存设置</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Plugin Update Modal -->
+    <div id="update-backdrop" class="modal-backdrop hidden">
+      <div class="modal update-modal" role="dialog" aria-modal="true" aria-labelledby="update-title">
+        <div class="modal-head">
+          <h2 id="update-title">发现新版本</h2>
+          <button id="btn-update-close" type="button" class="icon-btn" data-i18n-aria="closeAria" aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body">
+          <div id="update-version-diff" class="update-version-diff"></div>
+          <div id="update-release-notes" class="release-notes hidden"></div>
+          <div id="update-success" class="form-success hidden"></div>
+          <div id="update-error" class="form-error hidden"></div>
+          <p id="update-safe-hint" class="update-safe-hint" data-i18n="updateSafeHint">将从 GitHub Releases 下载纯净插件包并校验 SHA-256 后更新本地目录，个人笔记与设置不受影响。</p>
+        </div>
+        <div class="modal-foot update-modal-foot">
+          <button id="btn-update-release-link" type="button" class="update-link-btn hidden" data-i18n="updateReleaseLink">GitHub Release ↗</button>
+          <div class="update-foot-right">
+            <button id="btn-update-later" type="button" class="mini-ghost-btn" data-i18n="btnUpdateLater">稍后</button>
+            <button id="btn-update-apply" type="button" class="primary-btn" data-i18n="btnUpdateApply">一键更新</button>
+          </div>
         </div>
       </div>
     </div>

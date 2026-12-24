@@ -25,6 +25,11 @@ import {
   resolveEffectiveLang,
   sanitizeSubdir,
 } from './shared-config.mjs';
+import {
+  applyUpdate as applyPluginUpdate,
+  checkForUpdate,
+  getUpdateSnapshot,
+} from './updater.mjs';
 
 export { decodeFileUriToPath };
 
@@ -577,7 +582,11 @@ export const handlers = {
     if (data.hostConversation) {
       return resolveHostConversationInfo(data);
     }
-    return resolveStorageInfo(data.workspaceUri, data.clientLocale);
+    const info = resolveStorageInfo(data.workspaceUri, data.clientLocale);
+    return {
+      ...info,
+      update: getUpdateSnapshot({ lang: info.effectiveLang }),
+    };
   },
 
   resolveHostConversation(data = {}) {
@@ -741,6 +750,7 @@ export const handlers = {
       lang: info.lang,
       effectiveLang: info.effectiveLang,
       hostConv,
+      update: getUpdateSnapshot({ lang: info.effectiveLang }),
       selection: {
         active: Boolean(sel.active),
         consumed: Boolean(sel.consumed),
@@ -772,6 +782,7 @@ export const handlers = {
       dirDigest: computeDirDigest(info.activeDir),
       selection: loadSelectionState(),
       hostConv,
+      update: getUpdateSnapshot({ lang: info.effectiveLang }),
       notes,
     };
   },
@@ -924,5 +935,17 @@ export const handlers = {
   browse(data = {}) {
     const info = resolveStorageInfo(data.workspaceUri, data.clientLocale);
     return browseDirectories(data.path, info.effectiveLang);
+  },
+
+  async checkUpdate(data = {}) {
+    const info = resolveStorageInfo(data.workspaceUri, data.clientLocale);
+    const force = data.force === true || data.force === '1';
+    const update = await checkForUpdate(force, { lang: info.effectiveLang });
+    return { ok: true, update };
+  },
+
+  async applyUpdate(data = {}) {
+    const info = resolveStorageInfo(data.workspaceUri, data.clientLocale);
+    return applyPluginUpdate({ lang: info.effectiveLang });
   },
 };

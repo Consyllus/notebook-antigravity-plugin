@@ -98,6 +98,8 @@ if (isMainModule()) {
   app.api('/api/note/rename', async (data) => (await getLatestHandlers()).renameNote(data), 'POST');
   app.api('/api/note/delete', async (data) => (await getLatestHandlers()).deleteNote(data), 'POST');
   app.api('/api/fs/browse', async (data) => (await getLatestHandlers()).browse(data), 'GET');
+  app.api('/api/update/check', async (data) => (await getLatestHandlers()).checkUpdate(data), 'GET');
+  app.api('/api/update/apply', async (data) => (await getLatestHandlers()).applyUpdate(data), 'POST');
 
   app.run();
 
