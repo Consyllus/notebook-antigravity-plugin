@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const DEFAULT_GITHUB_REPO = 'Consyllus/notebook-antigravity-plugin';
-const FALLBACK_VERSION = '1.2.0'; // x-release-please-version
+const FALLBACK_VERSION = '1.3.0'; // x-release-please-version
 const CACHE_TTL_MS = 6 * 3600 * 1000;
 const WIN_PROXY_TTL_MS = 15 * 1000;
 
