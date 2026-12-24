@@ -7,6 +7,10 @@ sidecars/**/.data/
 node_modules/
 *.log
 
+# Local release staging
+release-stage/
+release-out/
+
 # OS metadata
 .DS_Store
 Thumbs.db
