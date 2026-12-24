@@ -1,6 +1,6 @@
 {
   "name": "@consyllus/notebook-antigravity-plugin",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
   "description": "Minimalist Markdown & LaTeX notebook sidecar plugin for Google Antigravity",
