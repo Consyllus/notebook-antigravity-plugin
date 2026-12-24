@@ -19,6 +19,7 @@ import {
   isInstalledPluginDir,
   isNewerVersion,
   isValidNotebookPackage,
+  parseReleasesAtom,
   parseSemver,
   parseSha256Sums,
   resetUpdateCache,
@@ -261,6 +262,87 @@ test('applyUpdate verifies SHA-256, updates files cleanly, preserves .git/.data,
     assert.equal(findPluginRootInDir(pluginRoot), pluginRoot);
     assert.equal(isValidNotebookPackage(devDir), false);
     assert.equal(typeof copyTree, 'function');
+  } finally {
+    resetUpdateCache();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('checkForUpdate falls back to releases.atom on 403/429 and applyUpdate falls back to archive/refs/tags on 404', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'md-notes-updater-atom-'));
+  try {
+    resetUpdateCache();
+    const pluginRoot = makeFakePluginDir(tmp, '1.2.0');
+    const atomXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.4.0-rc1</id>
+    <link rel="alternate" type="text/html" href="https://github.com/Consyllus/notebook-antigravity-plugin/releases/tag/v1.4.0-rc1"/>
+    <title>v1.4.0-rc1</title>
+    <content type="html">&lt;ul&gt;&lt;li&gt;prerelease item&lt;/li&gt;&lt;/ul&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.3.0</id>
+    <link rel="alternate" type="text/html" href="https://github.com/Consyllus/notebook-antigravity-plugin/releases/tag/v1.3.0"/>
+    <title>v1.3.0</title>
+    <content type="html">&lt;h2&gt;1.3.0&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;支持自动更新 (&lt;a href=&quot;https://github.com/x&quot;&gt;9494100&lt;/a&gt;)&lt;/li&gt;&lt;/ul&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.2.0</id>
+    <link rel="alternate" type="text/html" href="https://github.com/Consyllus/notebook-antigravity-plugin/releases/tag/v1.2.0"/>
+    <title>v1.2.0</title>
+    <content type="html">&lt;ul&gt;&lt;li&gt;old&lt;/li&gt;&lt;/ul&gt;</content>
+  </entry>
+</feed>`;
+
+    const parsed = parseReleasesAtom(atomXml);
+    assert.deepEqual(
+      parsed.map((e) => e.version),
+      ['1.3.0', '1.2.0']
+    );
+
+    const requested = [];
+    const mockGet = async (url) => {
+      requested.push(url);
+      if (url.includes('api.github.com/repos/')) return { status: 403, body: Buffer.from('rate limit') };
+      if (url.endsWith('/releases.atom')) return { status: 200, body: Buffer.from(atomXml) };
+      if (url.includes('/releases/download/v1.3.0/notebook-v1.3.0.zip')) return { status: 404, body: Buffer.from('not found') };
+      if (url.includes('/archive/refs/tags/v1.3.0.zip')) return { status: 200, body: Buffer.from('ARCHIVE-ZIP') };
+      throw new Error(`Unexpected url ${url}`);
+    };
+
+    const info = await checkForUpdate(true, { pluginRoot, lang: 'zh-CN', httpGet: mockGet });
+    assert.equal(info.hasUpdate, true);
+    assert.equal(info.latestVersion, '1.3.0');
+    assert.equal(info.notes, '• 支持自动更新');
+    assert.equal(
+      info.assetUrl,
+      'https://github.com/Consyllus/notebook-antigravity-plugin/releases/download/v1.3.0/notebook-v1.3.0.zip'
+    );
+    assert.equal(
+      info.fallbackAssetUrl,
+      'https://github.com/Consyllus/notebook-antigravity-plugin/archive/refs/tags/v1.3.0.zip'
+    );
+
+    const applyRes = await applyUpdate({
+      pluginRoot,
+      lang: 'zh-CN',
+      httpGet: mockGet,
+      extractZip: (_zipPath, outDir) => {
+        const inner = path.join(outDir, 'notebook-antigravity-plugin-1.3.0');
+        const sc = path.join(inner, 'sidecars', 'notebook');
+        fs.mkdirSync(sc, { recursive: true });
+        fs.writeFileSync(path.join(inner, 'plugin.json'), JSON.stringify({ name: 'md-notes', version: '1.3.0' }), 'utf8');
+        fs.writeFileSync(path.join(sc, 'main.mjs'), '// archive 1.3.0\n', 'utf8');
+        fs.writeFileSync(path.join(sc, 'handlers.mjs'), '// archive handlers\n', 'utf8');
+        fs.writeFileSync(path.join(sc, 'index.html'), '<html>1.3.0</html>', 'utf8');
+      },
+    });
+    assert.equal(applyRes.ok, true);
+    assert.equal(applyRes.updated, true);
+    assert.equal(applyRes.version, '1.3.0');
+    assert.ok(requested.some((u) => u.endsWith('/releases.atom')));
+    assert.ok(requested.some((u) => u.endsWith('/archive/refs/tags/v1.3.0.zip')));
   } finally {
     resetUpdateCache();
     fs.rmSync(tmp, { recursive: true, force: true });

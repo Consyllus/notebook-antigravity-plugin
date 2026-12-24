@@ -131,6 +131,7 @@ export function cleanReleaseNotes(raw) {
     s
       .replace(/^\*\*[^*]+:\*\*\s*/u, '')
       .replace(/\s*\(\[[0-9a-f]{7,}\]\([^)]+\)\)\s*$/i, '')
+      .replace(/\s*\([0-9a-f]{7,40}\)\s*$/i, '')
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
       .replace(/\*\*([^*]+)\*\*/g, '$1')
       .replace(/`([^`]+)`/g, '$1')
@@ -160,6 +161,70 @@ export function buildAggregatedNotes(missed) {
   if (sections.length === 0) return '';
   if (sections.length === 1) return sections[0].text;
   return sections.map((s) => `v${s.version}\n${s.text}`).join('\n\n');
+}
+
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#39;|&#x27;/gi, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&amp;/g, '&');
+}
+
+function atomHtmlToMarkdownBody(escapedHtml) {
+  const html = decodeXmlEntities(escapedHtml).replace(/\r\n/g, '\n');
+  const items = [];
+  const liRe = /<li\b[^>]*>([\s\S]*?)<\/li>/gi;
+  let m;
+  while ((m = liRe.exec(html))) {
+    const text = decodeXmlEntities(m[1].replace(/<[^>]+>/g, ''))
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (text) items.push(`- ${text}`);
+  }
+  if (items.length > 0) return items.join('\n');
+  return decodeXmlEntities(
+    html
+      .replace(/<(?:\/(?:p|div|h[1-6]|tr|li)|br\s*\/?)>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+  );
+}
+
+const STABLE_SEMVER_TAG_RE = /^v?\d+\.\d+\.\d+(?:\+[^\s-]+)?$/i;
+
+export function parseReleasesAtom(xml, repo = DEFAULT_GITHUB_REPO) {
+  const text = String(xml || '');
+  const entries = [];
+  const entryRe = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi;
+  let m;
+  while ((m = entryRe.exec(text))) {
+    const block = m[1];
+    const linkMatch = block.match(/<link\b[^>]*\bhref="([^"]+)"/i);
+    const idMatch = block.match(/<id\b[^>]*>([\s\S]*?)<\/id>/i);
+    const titleMatch = block.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+    const contentMatch = block.match(/<content\b[^>]*>([\s\S]*?)<\/content>/i);
+
+    const href = linkMatch ? decodeXmlEntities(linkMatch[1].trim()) : '';
+    const hrefTag = href.match(/\/releases\/tag\/([^/?#]+)/i);
+    const idTag = idMatch ? decodeXmlEntities(idMatch[1].trim()).split('/').pop() : '';
+    const title = titleMatch ? decodeXmlEntities(titleMatch[1].trim()) : '';
+    const tag = (hrefTag ? decodeURIComponent(hrefTag[1]) : '') || idTag || title;
+
+    if (!tag || !STABLE_SEMVER_TAG_RE.test(tag.trim()) || !parseSemver(tag)) continue;
+    const version = tag.trim().replace(/^v/i, '');
+    const body = contentMatch ? atomHtmlToMarkdownBody(contentMatch[1]) : '';
+    entries.push({
+      tag_name: tag.trim(),
+      version,
+      body,
+      html_url: href || `https://github.com/${repo}/releases/tag/${encodeURIComponent(tag.trim())}`,
+    });
+  }
+  entries.sort((a, b) => compareSemver(b.version, a.version));
+  return entries;
 }
 
 export function parseSha256Sums(content, assetName = '') {
@@ -431,6 +496,49 @@ export function resetUpdateCache() {
   inflight = null;
 }
 
+async function runAtomFallback(currentVersion, repo, lang, httpGet, checkedAt) {
+  const m = getMsg(lang);
+  const atomUrl = `https://github.com/${repo}/releases.atom`;
+  const res = await httpGet(
+    atomUrl,
+    { 'User-Agent': `md-notes/${currentVersion}`, Accept: 'application/atom+xml, application/xml, text/xml' },
+    12000,
+    lang
+  );
+  if (res.status === 404) {
+    const info = { currentVersion, latestVersion: currentVersion, hasUpdate: false, checkedAt };
+    cached = { at: Date.now(), info };
+    return info;
+  }
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(m.apiHttpError(res.status));
+  }
+  const official = parseReleasesAtom(res.body.toString('utf8'), repo);
+  if (official.length === 0) {
+    const info = { currentVersion, latestVersion: currentVersion, hasUpdate: false, checkedAt };
+    cached = { at: Date.now(), info };
+    return info;
+  }
+  const latest = official[0];
+  const missed = official.filter((r) => isNewerVersion(r.version, currentVersion));
+  const tag = latest.tag_name;
+  const assetName = `notebook-v${latest.version}.zip`;
+  const info = {
+    currentVersion,
+    latestVersion: latest.version,
+    hasUpdate: missed.length > 0,
+    notes: buildAggregatedNotes(missed),
+    releaseUrl: latest.html_url || `https://github.com/${repo}/releases`,
+    assetName,
+    assetUrl: `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${assetName}`,
+    fallbackAssetUrl: `https://github.com/${repo}/archive/refs/tags/${encodeURIComponent(tag)}.zip`,
+    sha256Url: `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/SHA256SUMS.txt`,
+    checkedAt,
+  };
+  cached = { at: Date.now(), info };
+  return info;
+}
+
 async function runCheck(currentVersion, repo, lang, httpGet) {
   const m = getMsg(lang);
   const checkedAt = new Date().toISOString();
@@ -441,6 +549,9 @@ async function runCheck(currentVersion, repo, lang, httpGet) {
   };
   try {
     const res = await httpGet(releasesApi, ghHeaders, 12000, lang);
+    if (res.status === 403 || res.status === 429) {
+      return await runAtomFallback(currentVersion, repo, lang, httpGet, checkedAt);
+    }
     if (res.status === 404) {
       const info = { currentVersion, latestVersion: currentVersion, hasUpdate: false, checkedAt };
       cached = { at: Date.now(), info };
@@ -466,6 +577,7 @@ async function runCheck(currentVersion, repo, lang, httpGet) {
     const assets = Array.isArray(latest.assets) ? latest.assets : [];
     const zipAsset = selectReleaseZipAsset(assets);
     const shaAsset = assets.find((a) => String(a?.name || '') === 'SHA256SUMS.txt');
+    const tag = String(latest.tag_name || `v${latest.version}`);
 
     const info = {
       currentVersion,
@@ -474,7 +586,11 @@ async function runCheck(currentVersion, repo, lang, httpGet) {
       notes: buildAggregatedNotes(missed),
       releaseUrl: latest.html_url || `https://github.com/${repo}/releases`,
       assetName: zipAsset?.name || '',
-      assetUrl: zipAsset?.browser_download_url || latest.zipball_url || '',
+      assetUrl:
+        zipAsset?.browser_download_url ||
+        latest.zipball_url ||
+        `https://github.com/${repo}/archive/refs/tags/${encodeURIComponent(tag)}.zip`,
+      fallbackAssetUrl: `https://github.com/${repo}/archive/refs/tags/${encodeURIComponent(tag)}.zip`,
       sha256Url: shaAsset?.browser_download_url || '',
       checkedAt,
     };
@@ -542,6 +658,9 @@ export async function applyUpdate(opts = {}) {
   if (!isAllowedUpdateUrl(info.assetUrl, repo)) {
     throw new Error(m.disallowedUrl(info.assetUrl));
   }
+  if (info.fallbackAssetUrl && !isAllowedUpdateUrl(info.fallbackAssetUrl, repo)) {
+    throw new Error(m.disallowedUrl(info.fallbackAssetUrl));
+  }
   if (info.sha256Url && !isAllowedUpdateUrl(info.sha256Url, repo)) {
     throw new Error(m.disallowedUrl(info.sha256Url));
   }
@@ -553,12 +672,17 @@ export async function applyUpdate(opts = {}) {
   const uaHeaders = { 'User-Agent': `md-notes/${info.currentVersion}` };
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-notes-update-'));
   try {
-    const zipRes = await httpGet(info.assetUrl, uaHeaders, 60000, lang);
+    let zipRes = await httpGet(info.assetUrl, uaHeaders, 60000, lang);
+    let usedFallbackArchive = false;
+    if (zipRes.status === 404 && info.fallbackAssetUrl && info.fallbackAssetUrl !== info.assetUrl) {
+      zipRes = await httpGet(info.fallbackAssetUrl, uaHeaders, 60000, lang);
+      usedFallbackArchive = true;
+    }
     if (zipRes.status < 200 || zipRes.status >= 300) {
       throw new Error(m.downloadFailed(zipRes.status));
     }
 
-    if (info.sha256Url) {
+    if (!usedFallbackArchive && info.sha256Url) {
       const shaRes = await httpGet(info.sha256Url, uaHeaders, 15000, lang);
       if (shaRes.status >= 200 && shaRes.status < 300) {
         const expected = parseSha256Sums(shaRes.body.toString('utf8'), info.assetName);
